@@ -101,9 +101,13 @@ export function renderSvg(data, themeId) {
   const t = THEMES[themeId]
   const { user, repos, languages, languageSample, contributions, totals } = data
 
-  // Ties are broken by name so the same data always renders the same bytes.
+  // 按最近提交时间降序，取前 6 个；时间相同则按名称排序，保证同样数据渲染出同样字节
   const topRepos = [...repos]
-    .sort((a, b) => b.stars - a.stars || a.name.localeCompare(b.name))
+    .sort(
+      (a, b) =>
+        String(b.pushedAt || '').localeCompare(String(a.pushedAt || '')) ||
+        a.name.localeCompare(b.name)
+    )
     .slice(0, 6)
   const topLangs = [...languages]
     .sort((a, b) => b.pct - a.pct || a.name.localeCompare(b.name))
@@ -156,7 +160,7 @@ export function renderSvg(data, themeId) {
       ['$', 'prompt'],
       ['ls', 'text'],
       ['-l ~/src', 'path'],
-      ['--sort=stars', 'flag'],
+      ['--sort=pushed', 'flag'],
     ],
     0.8
   )
