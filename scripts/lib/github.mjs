@@ -89,7 +89,9 @@ export async function fetchRepos(login, token) {
   }
 
   return all
-    .filter((r) => !r.fork && !r.archived && !r.private)
+    // 排除名字与登录名相同的 profile 仓库：它每天被 CI 重写，pushed 永远是"刚刚"，
+    // 留在列表里会固定占掉一个展示名额。
+    .filter((r) => !r.fork && !r.archived && !r.private && r.name !== login)
     .map((r) => ({
       name: r.name,
       description: r.description || '',
@@ -220,6 +222,12 @@ export async function fetchContributions(login) {
 
   days.sort((a, b) => a.date.localeCompare(b.date))
 
+  // 正常年份的日历是 365/366 天。解析出太少的天数说明 GitHub 改了页面结构，
+  // 与其渲染一张空日历并成功提交，不如让构建明确失败。
+  if (days.length < 300) {
+    throw new Error(`contributions: parsed only ${days.length} days, page layout may have changed`)
+  }
+
   const total = days.reduce((sum, d) => sum + d.count, 0)
   const activeDays = days.filter((d) => d.count > 0).length
 
@@ -251,18 +259,64 @@ export async function fetchContributions(login) {
   return { total, days, weeks, activeDays, currentStreak, longestStreak, best }
 }
 
+/**
+ * 最近几次提交，按时间倒序合并各仓库的最新提交。
+ *
+ * 公共事件流（/events/public）的 PushEvent 对机器人推送不回传 commits 明细，
+ * 这里改用仓库的 commits API，数据完整且不依赖 90 天窗口。
+ */
+export async function fetchRecentCommits(login, repos, token, limit = 5, sampleSize = 5) {
+  const ranked = [...repos]
+    .sort(
+      (a, b) =>
+        String(b.pushedAt || '').localeCompare(String(a.pushedAt || '')) ||
+        a.name.localeCompare(b.name)
+    )
+    .slice(0, sampleSize)
+
+  const commits = []
+  for (const repo of ranked) {
+    try {
+      const list = await getJson(
+        `${API}/repos/${encodeURIComponent(login)}/${encodeURIComponent(repo.name)}` +
+          '/commits?per_page=3',
+        token
+      )
+      for (const c of Array.isArray(list) ? list : []) {
+        commits.push({
+          sha: c.sha || '',
+          message: (c.commit?.message || '').split('\n')[0].trim(),
+          repo: repo.name,
+          at: c.commit?.author?.date || c.commit?.committer?.date || null,
+        })
+      }
+    } catch {
+      // 空仓库没有提交可展示（GitHub 返回 409），跳过它不影响其余仓库
+    }
+  }
+
+  return commits
+    .filter((c) => c.message)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)) || a.sha.localeCompare(b.sha))
+    .slice(0, limit)
+}
+
 export async function collect(login, token) {
   const [user, contributions] = await Promise.all([
     fetchUser(login, token),
     fetchContributions(login),
   ])
   const repos = await fetchRepos(login, token)
-  const { languages, sampled } = await fetchLanguageMix(login, repos, token)
+  const [commits, { languages, sampled }] = await Promise.all([
+    fetchRecentCommits(login, repos, token),
+    fetchLanguageMix(login, repos, token),
+  ])
 
   return {
     user,
     repos,
     languages,
+    commits,
     languageSample: { repos: sampled },
     contributions,
     totals: {

@@ -43,7 +43,38 @@ function fmtDay(iso) {
   if (!iso) return '—'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return '—'
-  return `${MONTHS[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, '0')}`
+  // 带上年份：按推送时间排序后，2018 年的旧仓库不该看起来像上个月
+  const yy = String(d.getUTCFullYear()).slice(2)
+  return `${MONTHS[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, '0')} '${yy}`
+}
+
+const DAY_MS = 86_400_000
+
+/** 相对"今天"的粗粒度描述，用于提交行。 */
+function fmtAgo(iso, today) {
+  const t = Date.parse(iso || '')
+  const base = Date.parse(`${today || ''}T00:00:00Z`)
+  if (!Number.isFinite(t) || !Number.isFinite(base)) return '—'
+  const days = Math.max(0, Math.floor((base - t) / DAY_MS))
+  if (days === 0) return 'today'
+  if (days < 30) return `${days}d ago`
+  if (days < 365) return `${Math.floor(days / 30)}mo ago`
+  return `${Math.floor(days / 365)}y ago`
+}
+
+/**
+ * 按显示宽度截断：中文等全角字符占两个英文字符的宽度，
+ * 否则中文提交信息会压到右侧的仓库名一列。
+ */
+function clipWidth(s, max) {
+  let width = 0
+  let result = ''
+  for (const ch of String(s ?? '')) {
+    width += /[^\x00-\x7F]/.test(ch) ? 2 : 1
+    if (width > max) return result + '…'
+    result += ch
+  }
+  return result
 }
 
 /**
@@ -112,8 +143,25 @@ export function renderSvg(data, themeId) {
   const topLangs = [...languages]
     .sort((a, b) => b.pct - a.pct || a.name.localeCompare(b.name))
     .slice(0, 6)
-  const maxStars = Math.max(1, ...topRepos.map((r) => r.stars))
   const maxPct = Math.max(1, ...topLangs.map((l) => l.pct))
+
+  // 列表已按推送时间排序，进度条就用来编码"新鲜度"：越近提交条越长。
+  // 基准取最新一次推送而非 Date.now()，保证同样的数据渲染出同样的字节。
+  const pushMs = (r) => {
+    const ms = Date.parse(r.pushedAt || '')
+    return Number.isFinite(ms) ? ms : 0
+  }
+  const refMs = Math.max(0, ...topRepos.map(pushMs))
+  const maxAgeDays = Math.max(
+    1,
+    ...topRepos.map((r) => Math.max(0, (refMs - pushMs(r)) / DAY_MS))
+  )
+  const freshBar = (r) => {
+    const ageDays = Math.max(0, (refMs - pushMs(r)) / DAY_MS)
+    // 对数刻度：否则一个八九年前的旧仓库会把其余条目全部压成 2px 的针
+    const fresh = 1 - Math.log1p(ageDays) / Math.log1p(maxAgeDays)
+    return Math.max(3, Math.round(fresh * 260))
+  }
 
   const out = []
   const defs = []
@@ -167,7 +215,7 @@ export function renderSvg(data, themeId) {
 
   topRepos.forEach((repo, i) => {
     const at = 1.12 + i * 0.07
-    const barW = Math.max(2, Math.round((repo.stars / maxStars) * 260))
+    const barW = freshBar(repo)
     const row = [
       text(PAD, y, 'drwxr-xr-x', { fill: t.faint }),
       text(112, y, esc(clip(repo.name, 22)), { fill: t.path }),
@@ -186,6 +234,36 @@ export function renderSvg(data, themeId) {
   })
   y += 16
 
+  // ── recent commits ────────────────────────────────────────────────────────
+  const recent = Array.isArray(data.commits) ? data.commits.slice(0, 5) : []
+  const today = contributions.days.length > 0
+    ? contributions.days[contributions.days.length - 1].date
+    : null
+
+  typed([['$', 'prompt'], ['git log', 'text'], ['--oneline -5', 'flag']], 1.58)
+
+  if (recent.length === 0) {
+    out.push(
+      `<g>${fadeIn(1.86)}` +
+        text(PAD, y, '(no public pushes in the last 90 days)', { fill: t.faint }) +
+        '</g>'
+    )
+    y += LH
+  } else {
+    recent.forEach((commit, i) => {
+      const at = 1.86 + i * 0.06
+      const row = [
+        text(PAD, y, esc(commit.sha.slice(0, 7)), { fill: t.faint }),
+        text(112, y, esc(clipWidth(commit.message, 46)), { fill: t.text }),
+        text(492, y, esc(clip(commit.repo, 20)), { fill: t.path }),
+        text(RIGHT, y, fmtAgo(commit.at, today), { fill: t.faint, anchor: 'end' }),
+      ]
+      out.push(`<g>${fadeIn(at)}${row.join('')}</g>`)
+      y += LH
+    })
+  }
+  y += 16
+
   // ── language mix ──────────────────────────────────────────────────────────
   typed(
     [
@@ -193,11 +271,11 @@ export function renderSvg(data, themeId) {
       ['langstat', 'text'],
       [`--per-repo --sample=${languageSample.repos}`, 'flag'],
     ],
-    1.62
+    2.26
   )
 
   topLangs.forEach((lang, i) => {
-    const at = 1.94 + i * 0.07
+    const at = 2.54 + i * 0.07
     const color = langColor(lang.name)
     const barW = Math.max(2, Math.round((lang.pct / maxPct) * 420))
     const row = [
@@ -224,7 +302,7 @@ export function renderSvg(data, themeId) {
       ['--since=1.year', 'path'],
       ['--pretty=calendar', 'flag'],
     ],
-    2.44
+    3.0
   )
   y += 6
 
@@ -253,12 +331,12 @@ export function renderSvg(data, themeId) {
     [5, 'Fri'],
   ]
 
-  out.push(`<g>${fadeIn(2.7)}${monthRow.join('')}</g>`)
+  out.push(`<g>${fadeIn(3.26)}${monthRow.join('')}</g>`)
   y += 14
 
   const gridTop = y
   out.push(
-    `<g>${fadeIn(2.7)}` +
+    `<g>${fadeIn(3.26)}` +
       weekdayRow
         .map(([row, label]) =>
           text(PAD + 20, gridTop + row * STEP + CELL / 2, label, {
@@ -286,7 +364,7 @@ export function renderSvg(data, themeId) {
     byColumn.set(col, (byColumn.get(col) || '') + rect)
   })
   for (const [col, rects] of [...byColumn.entries()].sort((a, b) => a[0] - b[0])) {
-    out.push(`<g>${fadeIn(2.72 + col * 0.012, 0.3)}${rects}</g>`)
+    out.push(`<g>${fadeIn(3.28 + col * 0.012, 0.3)}${rects}</g>`)
   }
   y = gridTop + 7 * STEP + 12
 
@@ -301,16 +379,16 @@ export function renderSvg(data, themeId) {
   ]
     .filter(Boolean)
     .join('  ·  ')
-  out.push(`<g>${fadeIn(3.22)}${text(PAD, y + 4, esc(summary), { fill: t.dim })}</g>`)
+  out.push(`<g>${fadeIn(3.78)}${text(PAD, y + 4, esc(summary), { fill: t.dim })}</g>`)
   y += LH + 8
 
   // ── trailing prompt ───────────────────────────────────────────────────────
   out.push(
-    `<g>${fadeIn(3.5)}` +
+    `<g>${fadeIn(4.06)}` +
       text(PAD, y, '$', { fill: t.prompt }) +
       `<rect x="${PAD + 14}" y="${y - 8}" width="8" height="16" fill="${t.prompt}">` +
       `<animate attributeName="opacity" values="1;0" keyTimes="0;0.5" calcMode="discrete" ` +
-      `dur="1.06s" begin="3.9s" repeatCount="indefinite"/></rect>` +
+      `dur="1.06s" begin="4.46s" repeatCount="indefinite"/></rect>` +
       '</g>'
   )
   y += LH

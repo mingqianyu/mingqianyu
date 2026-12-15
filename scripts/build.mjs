@@ -42,6 +42,7 @@ console.log(
     `login            ${data.user.login}`,
     `source repos     ${totals.sourceRepos}`,
     `stars            ${totals.stars}`,
+    `recent commits   ${data.commits.length} (latest per repo)`,
     `contributions    ${contributions.total} over ${contributions.days.length} days`,
     `active days      ${contributions.activeDays}`,
     `streak           current ${contributions.currentStreak}d / longest ${contributions.longestStreak}d`,
