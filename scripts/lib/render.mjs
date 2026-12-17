@@ -235,7 +235,7 @@ export function renderSvg(data, themeId) {
   y += 16
 
   // ── recent commits ────────────────────────────────────────────────────────
-  const recent = Array.isArray(data.commits) ? data.commits.slice(0, 5) : []
+  const recent = Array.isArray(data.commits) ? data.commits : []
   const today = contributions.days.length > 0
     ? contributions.days[contributions.days.length - 1].date
     : null
@@ -245,7 +245,7 @@ export function renderSvg(data, themeId) {
   if (recent.length === 0) {
     out.push(
       `<g>${fadeIn(1.86)}` +
-        text(PAD, y, '(no public pushes in the last 90 days)', { fill: t.faint }) +
+        text(PAD, y, '(no public commits yet)', { fill: t.faint }) +
         '</g>'
     )
     y += LH

@@ -40,6 +40,7 @@ async function getJson(url, token, attempts = 4) {
 
       const retryable = res.status === 403 || res.status === 429 || res.status >= 500
       lastError = new Error(`GET ${url} -> HTTP ${res.status} ${res.statusText}`)
+      lastError.status = res.status
       if (!retryable || attempt === attempts) throw lastError
 
       const reset = Number(res.headers.get('x-ratelimit-reset'))
@@ -91,7 +92,14 @@ export async function fetchRepos(login, token) {
   return all
     // 排除名字与登录名相同的 profile 仓库：它每天被 CI 重写，pushed 永远是"刚刚"，
     // 留在列表里会固定占掉一个展示名额。
-    .filter((r) => !r.fork && !r.archived && !r.private && r.name !== login)
+    .filter(
+      (r) =>
+        !r.fork &&
+        !r.archived &&
+        !r.private &&
+        // GitHub 仓库名不区分大小写，统一转小写再比较
+        r.name.toLowerCase() !== login.toLowerCase()
+    )
     .map((r) => ({
       name: r.name,
       description: r.description || '',
@@ -274,26 +282,29 @@ export async function fetchRecentCommits(login, repos, token, limit = 5, sampleS
     )
     .slice(0, sampleSize)
 
-  const commits = []
-  for (const repo of ranked) {
-    try {
-      const list = await getJson(
-        `${API}/repos/${encodeURIComponent(login)}/${encodeURIComponent(repo.name)}` +
-          '/commits?per_page=3',
-        token
-      )
-      for (const c of Array.isArray(list) ? list : []) {
-        commits.push({
+  const batches = await Promise.all(
+    ranked.map(async (repo) => {
+      try {
+        const list = await getJson(
+          `${API}/repos/${encodeURIComponent(login)}/${encodeURIComponent(repo.name)}` +
+            '/commits?per_page=3',
+          token
+        )
+        return (Array.isArray(list) ? list : []).map((c) => ({
           sha: c.sha || '',
           message: (c.commit?.message || '').split('\n')[0].trim(),
           repo: repo.name,
           at: c.commit?.author?.date || c.commit?.committer?.date || null,
-        })
+        }))
+      } catch (error) {
+        // 空仓库没有提交可展示（GitHub 返回 409），跳过它不影响其余仓库。
+        // 其余错误（限流、网络抖动）必须抛出：静默吞掉会让卡片偶发渲染成空提交列表。
+        if (error.status === 409) return []
+        throw error
       }
-    } catch {
-      // 空仓库没有提交可展示（GitHub 返回 409），跳过它不影响其余仓库
-    }
-  }
+    })
+  )
+  const commits = batches.flat()
 
   return commits
     .filter((c) => c.message)
